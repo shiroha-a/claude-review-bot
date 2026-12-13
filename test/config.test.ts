@@ -35,4 +35,19 @@ describe("loadConfig", () => {
       "MAX_GUIDELINE_CHARS",
     );
   });
+
+  it("disallows author reviews by default and parses ALLOW_AUTHOR_REVIEW strictly", () => {
+    expect(loadConfig({ ...REQUIRED }).ALLOW_AUTHOR_REVIEW).toBe(false);
+    expect(loadConfig({ ...REQUIRED, ALLOW_AUTHOR_REVIEW: "true" }).ALLOW_AUTHOR_REVIEW).toBe(true);
+    expect(() => loadConfig({ ...REQUIRED, ALLOW_AUTHOR_REVIEW: "yes" })).toThrow(
+      "ALLOW_AUTHOR_REVIEW",
+    );
+  });
+
+  it("splits ALLOWED_OWNERS and leaves it empty by default", () => {
+    expect(loadConfig({ ...REQUIRED }).ALLOWED_OWNERS).toEqual([]);
+    expect(
+      loadConfig({ ...REQUIRED, ALLOWED_OWNERS: "Elythia-Network, shiroha-a," }).ALLOWED_OWNERS,
+    ).toEqual(["Elythia-Network", "shiroha-a"]);
+  });
 });

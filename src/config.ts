@@ -25,6 +25,8 @@ const ConfigSchema = z.object({
   EXCLUDE_GLOBS: z.string().default("").transform(csv),
   // 0でリポジトリのガイドライン(CLAUDE.md等)を読まない
   MAX_GUIDELINE_CHARS: z.coerce.number().int().nonnegative().default(30_000),
+  // Appを公開すると誰でもインストールできるため、レビューするownerを限る。空なら制限しない
+  ALLOWED_OWNERS: z.string().default("").transform(csv),
   MAINTAINER_ASSOCIATIONS: z.string().default("OWNER,MEMBER,COLLABORATOR").transform(csv),
   // z.coerce.booleanは"false"もtrueにするため、文字列で受けて判定する
   AUTO_REVIEW: z
@@ -32,6 +34,11 @@ const ConfigSchema = z.object({
     .default("false")
     .transform((v) => v === "true"),
   REVIEW_COMMAND: z.string().default("/review"),
+  // 公開リポジトリでは誰でもPRを出せるため、既定ではメンテナ以外のPR作成者に/reviewを許さない
+  ALLOW_AUTHOR_REVIEW: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;

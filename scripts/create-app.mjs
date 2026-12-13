@@ -1,5 +1,6 @@
 // Creates the GitHub App through the manifest flow and writes its credentials to .env.
-// Usage: node scripts/create-app.mjs --base-url https://review-bot.example.com --name my-review-bot [--port 8787]
+// Usage: node scripts/create-app.mjs --base-url https://review-bot.example.com --name my-review-bot [--port 8787] [--out-env .env]
+// With --out-env pointing to a new file, the other settings are copied from .env (or .env.example).
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -10,6 +11,7 @@ const { values } = parseArgs({
     "base-url": { type: "string" },
     name: { type: "string" },
     port: { type: "string", default: "8787" },
+    "out-env": { type: "string", default: ".env" },
     repo: { type: "string", default: "https://github.com/shiroha-a/claude-review-bot" },
   },
 });
@@ -30,7 +32,8 @@ const manifest = {
   public: false,
   default_permissions: {
     pull_requests: "write",
-    contents: "read",
+    // 修正済みの指摘スレッドをresolveするにはContents: writeが要る
+    contents: "write",
     issues: "read",
     metadata: "read",
   },
@@ -47,8 +50,12 @@ function page(body) {
   return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GitHub App setup</title></head><body style="font-family:sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem">${body}</body></html>`;
 }
 
+// nodeが--env-fileを自身のオプションとして解釈するため、別の名前にしている
+const envFile = values["out-env"];
+
 function writeEnv(app) {
-  const source = existsSync(".env") ? ".env" : ".env.example";
+  // 2つ目のApp用に新しいファイルへ書く場合は、既存の.envの設定(APIキー等)を引き継ぐ
+  const source = [envFile, ".env", ".env.example"].find((f) => existsSync(f));
   const lines = readFileSync(source, "utf8").split("\n");
   const updates = {
     GITHUB_APP_ID: String(app.id),
@@ -67,7 +74,7 @@ function writeEnv(app) {
   for (const [key, value] of Object.entries(updates)) {
     if (!seen.has(key)) out.push(`${key}=${value}`);
   }
-  writeFileSync(".env", out.join("\n"), { mode: 0o600 });
+  writeFileSync(envFile, out.join("\n"), { mode: 0o600 });
 }
 
 const server = createServer(async (req, res) => {
@@ -106,12 +113,12 @@ const server = createServer(async (req, res) => {
     }
     const app = await r.json();
     writeEnv(app);
-    console.log(`created app id=${app.id} slug=${app.slug} -> .env updated`);
+    console.log(`created app id=${app.id} slug=${app.slug} -> ${envFile} updated`);
     const install = `${app.html_url}/installations/new`;
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
       page(`<h1>作成しました</h1>
 <p>App: <a href="${escapeHtml(app.html_url)}">${escapeHtml(app.slug)}</a>(ID ${app.id})</p>
-<p>認証情報はサーバーの<code>.env</code>に保存しました。</p>
+<p>認証情報はサーバーの<code>${escapeHtml(envFile)}</code>に保存しました。</p>
 <p><a href="${escapeHtml(install)}" style="font-size:1.2rem">次へ: リポジトリにインストール</a></p>`),
     );
     setTimeout(() => server.close(() => process.exit(0)), 500);

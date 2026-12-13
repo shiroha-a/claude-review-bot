@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { decideCommandTrigger, type CommandContext } from "../src/trigger.js";
+import { decideCommandTrigger, isAllowedOwner, type CommandContext } from "../src/trigger.js";
 
-const CONFIG = { command: "/review", maintainerAssociations: ["OWNER", "MEMBER", "COLLABORATOR"] };
+const CONFIG = {
+  command: "/review",
+  maintainerAssociations: ["OWNER", "MEMBER", "COLLABORATOR"],
+  allowAuthor: true,
+};
 
 function ctx(overrides: Partial<CommandContext>): CommandContext {
   return {
@@ -38,6 +42,21 @@ describe("decideCommandTrigger", () => {
     }
   });
 
+  it("ignores a non-maintainer author when author reviews are disabled", () => {
+    const decision = decideCommandTrigger(ctx({}), { ...CONFIG, allowAuthor: false });
+    expect(decision).toEqual({ run: false });
+  });
+
+  it("still lets maintainers review when author reviews are disabled", () => {
+    for (const association of ["OWNER", "COLLABORATOR"]) {
+      const decision = decideCommandTrigger(ctx({ commenterAssociation: association }), {
+        ...CONFIG,
+        allowAuthor: false,
+      });
+      expect(decision).toMatchObject({ run: true, actor: "maintainer" });
+    }
+  });
+
   it("ignores non-maintainers commenting on someone else's pull request", () => {
     const decision = decideCommandTrigger(
       ctx({ commenterLogin: "mallory", prAuthorLogin: "alice" }),
@@ -64,5 +83,21 @@ describe("decideCommandTrigger", () => {
     // ユーザーが削除済み(ghost)で双方のloginが取れないケースを本人扱いしない
     const decision = decideCommandTrigger(ctx({ commenterLogin: "", prAuthorLogin: "" }), CONFIG);
     expect(decision).toEqual({ run: false });
+  });
+});
+
+describe("isAllowedOwner", () => {
+  it("allows every owner when the list is empty", () => {
+    expect(isAllowedOwner("anyone", [])).toBe(true);
+  });
+
+  it("allows only listed owners, ignoring case", () => {
+    const list = ["Elythia-Network", "shiroha-a"];
+    expect(isAllowedOwner("shiroha-a", list)).toBe(true);
+    expect(isAllowedOwner("elythia-network", list)).toBe(true);
+    expect(isAllowedOwner("SHIROHA-A", list)).toBe(true);
+    expect(isAllowedOwner("stranger", list)).toBe(false);
+    expect(isAllowedOwner("shiroha", list)).toBe(false);
+    expect(isAllowedOwner("shiroha-a-evil", list)).toBe(false);
   });
 });
