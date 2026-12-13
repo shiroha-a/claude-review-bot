@@ -9,7 +9,7 @@ import { createSender, describeFallback, runReviewAgent } from "./review/claude.
 import { loadGuidelines } from "./review/guidelines.js";
 import { openWorkspace } from "./review/workspace.js";
 import { reviewPullRequest, type ReviewOptions } from "./review/reviewer.js";
-import { decideCommandTrigger } from "./trigger.js";
+import { decideCommandTrigger, isAllowedOwner } from "./trigger.js";
 
 const config = loadConfig();
 
@@ -30,6 +30,13 @@ const botLogin = `${appInfo.slug}[bot]`;
 const sender = createSender(anthropic);
 const queue = new KeyedQueue();
 const maintainers = new Set(config.MAINTAINER_ASSOCIATIONS);
+
+/** Logs and returns false when the repository owner is not in ALLOWED_OWNERS. */
+function allowed(owner: string, event: string): boolean {
+  if (isAllowedOwner(owner, config.ALLOWED_OWNERS)) return true;
+  console.log(`[review] skip ${event} from ${owner}: not in ALLOWED_OWNERS`);
+  return false;
+}
 
 type InstallationOctokit = Parameters<typeof createGateway>[0];
 
@@ -121,6 +128,7 @@ if (config.AUTO_REVIEW) {
     ],
     ({ octokit, payload }) => {
       const pr = payload.pull_request;
+      if (!allowed(payload.repository.owner.login, payload.action)) return;
       // 自動レビューはメンテナのPRに限る。外部のPRはコマンドで明示的に依頼してもらう
       if (!maintainers.has(pr.author_association)) {
         console.log(`[review] skip #${pr.number}: author_association=${pr.author_association}`);
@@ -142,6 +150,7 @@ if (config.AUTO_REVIEW) {
 app.webhooks.on("issue_comment.created", ({ octokit, payload }) => {
   const { issue, comment } = payload;
   if (!issue.pull_request) return;
+  if (!allowed(payload.repository.owner.login, "issue_comment")) return;
   const decision = decideCommandTrigger(
     {
       commentBody: comment.body,
@@ -150,7 +159,11 @@ app.webhooks.on("issue_comment.created", ({ octokit, payload }) => {
       commenterIsBot: comment.user?.type === "Bot",
       prAuthorLogin: issue.user?.login ?? "",
     },
-    { command: config.REVIEW_COMMAND, maintainerAssociations: [...maintainers] },
+    {
+      command: config.REVIEW_COMMAND,
+      maintainerAssociations: [...maintainers],
+      allowAuthor: config.ALLOW_AUTHOR_REVIEW,
+    },
   );
   if (!decision.run) return;
 
@@ -190,4 +203,11 @@ server.listen(config.PORT, () => {
     `auto review: ${config.AUTO_REVIEW ? "on" : "off"}, command: ${config.REVIEW_COMMAND}`,
   );
   console.log(`webhook endpoint: POST /api/github/webhooks`);
+  if (config.ALLOWED_OWNERS.length === 0) {
+    console.warn(
+      "ALLOWED_OWNERS is empty: repositories of any owner that installs the app are reviewed",
+    );
+  } else {
+    console.log(`allowed owners: ${config.ALLOWED_OWNERS.join(", ")}`);
+  }
 });

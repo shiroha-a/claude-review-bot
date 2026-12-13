@@ -2,12 +2,13 @@ services:
   claude-review-bot:
     build: .
     image: claude-review-bot:latest
-    env_file: .env
+    # 2つ目のAppを動かすときは BOT_ENV_FILE と HOST_PORT を変え、別のプロジェクト名(-p)で起動する
+    env_file: ${BOT_ENV_FILE:-.env}
     environment:
       PORT: "8787"
     ports:
       # 外部公開はホストのcloudflared経由。ホスト外からは直接届かないようにする
-      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:${HOST_PORT:-8787}:8787"
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true

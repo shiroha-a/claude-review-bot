@@ -13,13 +13,14 @@ Claude APIでPull Requestをレビューし、行単位のコメントとして�
 
 ## `/review`を使える人
 
-| 人                                  | 対象         | 同じコミットの再レビュー   | draft |
-| ----------------------------------- | ------------ | -------------------------- | ----- |
-| メンテナ(`MAINTAINER_ASSOCIATIONS`) | 任意のPR     | できる                     | 対象  |
-| PR作成者本人                        | 自分のPRのみ | できない(pushすると再度可) | 対象  |
-| それ以外                            | -            | -                          | -     |
+| 人                                                 | 対象         | 同じコミットの再レビュー   | draft |
+| -------------------------------------------------- | ------------ | -------------------------- | ----- |
+| メンテナ(`MAINTAINER_ASSOCIATIONS`)                | 任意のPR     | できる                     | 対象  |
+| PR作成者本人(`ALLOW_AUTHOR_REVIEW=true`のときのみ) | 自分のPRのみ | できない(pushすると再度可) | 対象  |
+| それ以外                                           | -            | -                          | -     |
 
-PR作成者がレビュー済みのコミットで`/review`を実行すると、botがその旨を返信します。
+既定(`ALLOW_AUTHOR_REVIEW=false`)ではメンテナだけが使えます。個人アカウントのリポジトリでは、ownerとコラボレーター(`OWNER`・`COLLABORATOR`)が該当します。
+`ALLOW_AUTHOR_REVIEW=true`のとき、PR作成者がレビュー済みのコミットで`/review`を実行すると、botがその旨を返信します。
 `AUTO_REVIEW=true`にすると、メンテナが作成したPRはオープン・push・draft解除のたびに自動でレビューされます。
 
 ## 再レビュー
@@ -107,15 +108,20 @@ Claude Code用の`deep-code-review`スキルの手順を、読み取り専用ツ
 
 GitHubの Settings > Developer settings > GitHub Apps > New GitHub App で作成します。
 
-| 項目                   | 値                                                                           |
-| ---------------------- | ---------------------------------------------------------------------------- |
-| Webhook URL            | `https://<公開URL>/api/github/webhooks`                                      |
-| Webhook secret         | 任意の文字列(`GITHUB_WEBHOOK_SECRET`に同じ値を設定)                          |
-| Repository permissions | Pull requests: Read & write / Contents: Read / Issues: Read / Metadata: Read |
-| Subscribe to events    | Pull request / Issue comment                                                 |
+| 項目                   | 値                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------ |
+| Webhook URL            | `https://<公開URL>/api/github/webhooks`                                              |
+| Webhook secret         | 任意の文字列(`GITHUB_WEBHOOK_SECRET`に同じ値を設定)                                  |
+| Repository permissions | Pull requests: Read & write / Contents: Read & write / Issues: Read / Metadata: Read |
+| Subscribe to events    | Pull request / Issue comment                                                         |
 
+Contents: Read & writeは、修正済みの指摘スレッドをresolveするために使います(cloneのトークンは読み取りだけに絞ります)。
 作成後、App IDを控え、Private keyを生成してダウンロードします。
+`node scripts/create-app.mjs --base-url https://<公開URL> --name <App名>`を使うと、manifestから作成して認証情報を`.env`へ書き込めます(公開URLがこのスクリプトのポートへ届いている必要があります)。
 最後に、Install Appから対象のリポジトリへインストールします。
+
+App作成者以外のアカウント(別のorganizationや個人アカウント)へ入れるには、Appの Advanced > Make public で公開設定にします。
+公開したAppは誰でもインストールできるため、`ALLOWED_OWNERS`でレビューするリポジトリのownerを限ってください。
 
 ローカルで動かす場合は、[smee.io](https://smee.io)やCloudflare Tunnelなどでwebhookを転送してください。
 
@@ -133,32 +139,51 @@ docker compose logs -f # [tool] / [review] / [fallback] の行で動作を確認
 - `restart: unless-stopped`なので、Dockerが自動起動する設定ならサーバー再起動後も立ち上がります
 - コードを更新したら`docker compose up -d --build`で入れ替えます
 
+### 3. 別のアカウント用に2つ目のAppを動かす
+
+非公開のAppは作成したアカウントにしかインストールできません。Appを公開せずに別のアカウント(個人アカウント等)のリポジトリでも使うには、そのアカウントでもう1つAppを作り、同じイメージを別の設定で起動します。
+
+1. 2つ目の公開URL(例: `https://review-bot-personal.example.com`)をホストの`127.0.0.1:8788`へ向けます
+2. Appを作ります。`--out-env`に新しいファイルを指定すると、APIキーなど他の設定は`.env`から引き継ぎます。
+   表示されたURLを、Appを持たせたいアカウントでログインしたブラウザで開きます
+   ```bash
+   node scripts/create-app.mjs --base-url https://review-bot-personal.example.com \
+     --name my-review-bot-personal --port 8788 --out-env .env.personal
+   ```
+3. 別のプロジェクト名で起動します。更新時も同じコマンドです
+   ```bash
+   BOT_ENV_FILE=.env.personal HOST_PORT=8788 docker compose -p claude-review-bot-personal up -d --build
+   ```
+
 Dockerを使わない場合は`npm install && npm run build && npm start`、開発時は`npm run dev`(tsx watch)で起動できます。
 
 ## 環境変数
 
-| 変数                      | 既定値                      | 説明                                                                |
-| ------------------------- | --------------------------- | ------------------------------------------------------------------- |
-| `GITHUB_APP_ID`           | 必須                        | GitHub AppのID                                                      |
-| `GITHUB_PRIVATE_KEY`      | 必須                        | PEM形式の秘密鍵。改行は`\n`で1行に書いてもよい                      |
-| `GITHUB_WEBHOOK_SECRET`   | 必須                        | Webhookの署名検証用シークレット                                     |
-| `ANTHROPIC_API_KEY`       | -                           | 未設定ならSDKの既定の認証情報解決に従う                             |
-| `CLAUDE_MODEL`            | `claude-opus-5-5`           | 使用モデル                                                          |
-| `CLAUDE_EFFORT`           | `high`                      | `low` / `medium` / `high` / `xhigh` / `max`                         |
-| `MAX_AGENT_TURNS`         | `25`                        | リポジトリを調べるツール呼び出しのターン数上限                      |
-| `CLAUDE_MAX_TOKENS`       | `32000`                     | 応答の最大トークン数                                                |
-| `REVIEW_LANGUAGE`         | `Japanese`                  | レビューコメントの言語                                              |
-| `MAX_DIFF_CHARS`          | `200000`                    | 1回のレビューでClaudeへ送るpatchの合計文字数                        |
-| `EXCLUDE_GLOBS`           | なし                        | 追加で除外するglob(カンマ区切り)                                    |
-| `MAX_GUIDELINE_CHARS`     | `30000`                     | Claudeへ渡すガイドライン(CLAUDE.md等)の合計文字数。`0`で読まない    |
-| `MAINTAINER_ASSOCIATIONS` | `OWNER,MEMBER,COLLABORATOR` | メンテナとして扱う関係。任意のPRで`/review`と強制再レビューができる |
-| `AUTO_REVIEW`             | `false`                     | `true`でメンテナのPRをイベント時に自動レビュー                      |
-| `REVIEW_COMMAND`          | `/review`                   | レビューのコマンド                                                  |
+| 変数                      | 既定値                      | 説明                                                                  |
+| ------------------------- | --------------------------- | --------------------------------------------------------------------- |
+| `GITHUB_APP_ID`           | 必須                        | GitHub AppのID                                                        |
+| `GITHUB_PRIVATE_KEY`      | 必須                        | PEM形式の秘密鍵。改行は`\n`で1行に書いてもよい                        |
+| `GITHUB_WEBHOOK_SECRET`   | 必須                        | Webhookの署名検証用シークレット                                       |
+| `ANTHROPIC_API_KEY`       | -                           | 未設定ならSDKの既定の認証情報解決に従う                               |
+| `CLAUDE_MODEL`            | `claude-opus-5-5`           | 使用モデル                                                            |
+| `CLAUDE_EFFORT`           | `high`                      | `low` / `medium` / `high` / `xhigh` / `max`                           |
+| `MAX_AGENT_TURNS`         | `25`                        | リポジトリを調べるツール呼び出しのターン数上限                        |
+| `CLAUDE_MAX_TOKENS`       | `32000`                     | 応答の最大トークン数                                                  |
+| `REVIEW_LANGUAGE`         | `Japanese`                  | レビューコメントの言語                                                |
+| `MAX_DIFF_CHARS`          | `200000`                    | 1回のレビューでClaudeへ送るpatchの合計文字数                          |
+| `EXCLUDE_GLOBS`           | なし                        | 追加で除外するglob(カンマ区切り)                                      |
+| `MAX_GUIDELINE_CHARS`     | `30000`                     | Claudeへ渡すガイドライン(CLAUDE.md等)の合計文字数。`0`で読まない      |
+| `ALLOWED_OWNERS`          | なし(制限しない)            | レビューするリポジトリのowner(カンマ区切り、大文字小文字を区別しない) |
+| `MAINTAINER_ASSOCIATIONS` | `OWNER,MEMBER,COLLABORATOR` | メンテナとして扱う関係。任意のPRで`/review`と強制再レビューができる   |
+| `AUTO_REVIEW`             | `false`                     | `true`でメンテナのPRをイベント時に自動レビュー                        |
+| `REVIEW_COMMAND`          | `/review`                   | レビューのコマンド                                                    |
+| `ALLOW_AUTHOR_REVIEW`     | `false`                     | `true`でメンテナ以外のPR作成者も自分のPRで1コミット1回`/review`できる |
 
 ## 安全性
 
 - Webhookは署名(`X-Hub-Signature-256`)を検証します
-- APIクレジットの消費は、PR作成者本人による「1コミット1回」とメンテナの実行に限られます。第三者が他人のPRで`/review`を打っても無視します
+- APIクレジットの消費は、メンテナの実行(と、`ALLOW_AUTHOR_REVIEW=true`ならPR作成者本人による「1コミット1回」)に限られます。第三者が他人のPRで`/review`を打っても無視します
+- `ALLOWED_OWNERS`に無いownerのリポジトリからのイベントは、レビューせず`[review] skip ... not in ALLOWED_OWNERS`とログに出します。未設定だと起動時に警告します
 - PRの内容とリポジトリのファイルはプロンプトインジェクションの入力になり得ます。モデルに渡すツールは読み取り専用で、clone先の外(`..`・絶対パス・symlink・`.git`)は読めません。リポジトリのコードは実行しません。最終的にできるのは`COMMENT`レビューの投稿と、ボット自身の指摘スレッドへの返信・resolveだけです。インジェクションで「修正済み」と誤判定させられた場合も、スレッドは消えず「Show resolved」から見られます
 - cloneの認証トークンは環境変数経由でgitに渡し、コマンドライン引数や`.git/config`には残しません
 - 安全分類器による拒否は、サーバー側フォールバック(`fallbacks: "default"`)で別モデルが引き継ぎます。それでも拒否された場合は、その旨をレビュー本文に書きます
